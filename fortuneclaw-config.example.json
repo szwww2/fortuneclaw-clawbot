@@ -1,0 +1,12 @@
+{
+  "default_agent": "fortuneclaw",
+  "agents": {
+    "fortuneclaw": {
+      "type": "fortuneclaw",
+      "endpoint": "https://example.com/api/chat/stream",
+      "api_key": "replace-with-test-token",
+      "channel": "clawbot",
+      "locale": "zh-Hans"
+    }
+  }
+}

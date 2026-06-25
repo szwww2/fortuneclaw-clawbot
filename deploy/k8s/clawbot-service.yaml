@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clawbot-main
+  labels:
+    app: clawbot-main
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clawbot-main
+  template:
+    metadata:
+      labels:
+        app: clawbot-main
+    spec:
+      containers:
+        - name: clawbot
+          image: ${CLAWBOT_IMAGE}
+          ports:
+            - containerPort: 18011
+          env:
+            - name: HOME
+              value: /data
+            - name: WECLAW_API_ADDR
+              value: 0.0.0.0:18011
+            - name: WECLAW_DEFAULT_AGENT
+              value: fortuneclaw
+            - name: FORTUNECLAW_STREAM_URL
+              valueFrom:
+                secretKeyRef:
+                  name: clawbot-config
+                  key: fortuneclaw_stream_url
+            - name: FORTUNECLAW_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: clawbot-config
+                  key: fortuneclaw_api_key
+                  optional: true
+            - name: FORTUNECLAW_CHANNEL
+              value: clawbot
+            - name: FORTUNECLAW_LOCALE
+              value: zh-Hans
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 18011
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 18011
+            periodSeconds: 10
+          volumeMounts:
+            - name: clawbot-data
+              mountPath: /data/.weclaw
+      volumes:
+        - name: clawbot-data
+          persistentVolumeClaim:
+            claimName: clawbot-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clawbot-main
+spec:
+  selector:
+    app: clawbot-main
+  ports:
+    - name: http
+      port: 80
+      targetPort: 18011
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: clawbot-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
