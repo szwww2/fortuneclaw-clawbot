@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/fastclaw-ai/weclaw/ilink"
@@ -17,7 +18,14 @@ type Server struct {
 	clientsMu        sync.Mutex
 	clients          []*ilink.Client
 	addr             string
-	onLoginConfirmed func(*ilink.Credentials)
+	onLoginConfirmed func(*ilink.Credentials, LoginBinding)
+}
+
+// LoginBinding contains FortuneClaw web-account metadata captured when the web
+// app confirms QR login through the FortuneClaw backend.
+type LoginBinding struct {
+	FortuneUserID string
+	APIKey        string
 }
 
 // NewServer creates an API server.
@@ -31,7 +39,7 @@ func NewServer(clients []*ilink.Client, addr string) *Server {
 // SetLoginConfirmedHook registers a callback that runs after web QR login
 // succeeds and credentials are persisted. The start command uses this to start
 // a monitor immediately without requiring a service restart.
-func (s *Server) SetLoginConfirmedHook(hook func(*ilink.Credentials)) {
+func (s *Server) SetLoginConfirmedHook(hook func(*ilink.Credentials, LoginBinding)) {
 	s.onLoginConfirmed = hook
 }
 
@@ -144,6 +152,7 @@ func (s *Server) handleLoginQRCode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fetch QR code failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	log.Println("[api] issued web QR login code")
 
 	writeJSON(w, map[string]string{
 		"qrcode":             qr.QRCode,
@@ -168,26 +177,38 @@ func (s *Server) handleLoginConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `"qrcode" is required`, http.StatusBadRequest)
 		return
 	}
+	log.Println("[api] waiting for web QR login confirmation")
 
 	creds, err := ilink.PollQRStatus(r.Context(), req.QRCode, nil)
 	if err != nil {
 		http.Error(w, "confirm QR code failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	binding := LoginBinding{
+		FortuneUserID: strings.TrimSpace(r.Header.Get("X-Fortune-User-ID")),
+		APIKey:        strings.TrimSpace(r.Header.Get("Authorization")),
+	}
+	if binding.FortuneUserID != "" && binding.APIKey == "" {
+		http.Error(w, "missing FortuneClaw Authorization for web binding", http.StatusUnauthorized)
+		return
+	}
+	log.Printf("[api] web QR confirmed bot=%s fortune_user_id=%s token_bound=%t", creds.ILinkBotID, binding.FortuneUserID, binding.APIKey != "")
 	if err := ilink.SaveCredentials(creds); err != nil {
 		http.Error(w, "save credentials failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	s.addClient(ilink.NewClient(creds))
 	if s.onLoginConfirmed != nil {
-		s.onLoginConfirmed(creds)
+		s.onLoginConfirmed(creds, binding)
 	}
 
-	writeJSON(w, map[string]string{
-		"status":        "confirmed",
-		"ilink_bot_id":  creds.ILinkBotID,
-		"ilink_user_id": creds.ILinkUserID,
-		"base_url":      creds.BaseURL,
+	writeJSON(w, map[string]any{
+		"status":              "confirmed",
+		"ilink_bot_id":        creds.ILinkBotID,
+		"ilink_user_id":       creds.ILinkUserID,
+		"base_url":            creds.BaseURL,
+		"fortune_user_id":     binding.FortuneUserID,
+		"fortune_token_bound": binding.APIKey != "",
 	})
 }
 

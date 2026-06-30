@@ -181,8 +181,13 @@ func runStart(cmd *cobra.Command, args []string) error {
 		apiAddr = apiAddrFlag
 	}
 	apiServer := api.NewServer(clients, apiAddr)
-	apiServer.SetLoginConfirmedHook(func(creds *ilink.Credentials) {
+	apiServer.SetLoginConfirmedHook(func(creds *ilink.Credentials, binding api.LoginBinding) {
 		log.Printf("[%s] Web QR login confirmed; initializing agent and starting monitor", creds.ILinkBotID)
+		if binding.APIKey != "" {
+			handler.BindFortuneAccount(creds.ILinkBotID, binding.FortuneUserID, binding.APIKey)
+		} else if binding.FortuneUserID != "" {
+			log.Printf("[%s] WARNING: web QR confirm had FortuneClaw user %s but no Authorization token; chat will not use that user's quota", creds.ILinkBotID, binding.FortuneUserID)
+		}
 		startMonitor(creds)
 	})
 	go func() {
@@ -301,11 +306,12 @@ func createAgentByName(ctx context.Context, cfg *config.Config, name string) age
 			return nil
 		}
 		ag := agent.NewFortuneClawAgent(agent.FortuneClawAgentConfig{
-			Endpoint: agCfg.Endpoint,
-			APIKey:   agCfg.APIKey,
-			Headers:  agCfg.Headers,
-			Channel:  agCfg.Channel,
-			Locale:   agCfg.Locale,
+			Endpoint:     agCfg.Endpoint,
+			APIKey:       agCfg.APIKey,
+			ServiceToken: agCfg.ServiceToken,
+			Headers:      agCfg.Headers,
+			Channel:      agCfg.Channel,
+			Locale:       agCfg.Locale,
 		})
 		log.Printf("[agent] created FortuneClaw agent: %s (endpoint=%s, channel=%s, locale=%s)", name, agCfg.Endpoint, agCfg.Channel, agCfg.Locale)
 		return ag

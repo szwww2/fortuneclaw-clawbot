@@ -138,3 +138,21 @@ func TestLoadEnvConfiguresFortuneClawAgent(t *testing.T) {
 		t.Fatalf("DefaultAgent = %q, want fortuneclaw", cfg.DefaultAgent)
 	}
 }
+
+func TestLoadEnvPrefersInternalFortuneClawEndpoint(t *testing.T) {
+	t.Setenv("FORTUNECLAW_INTERNAL_STREAM_URL", "http://user:8081/api/clawbot/internal/chat/stream")
+	t.Setenv("FORTUNECLAW_SERVICE_TOKEN", "service-token")
+	t.Setenv("FORTUNECLAW_STREAM_URL", "https://api.example.com/api/chat/stream")
+	t.Setenv("FORTUNECLAW_API_KEY", "user-token")
+
+	cfg := DefaultConfig()
+	loadEnv(cfg)
+
+	agentCfg := cfg.Agents["fortuneclaw"]
+	if agentCfg.Endpoint != "http://user:8081/api/clawbot/internal/chat/stream" {
+		t.Fatalf("Endpoint = %q, want internal endpoint", agentCfg.Endpoint)
+	}
+	if agentCfg.ServiceToken != "service-token" {
+		t.Fatalf("ServiceToken = %q, want service-token", agentCfg.ServiceToken)
+	}
+}

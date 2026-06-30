@@ -3,17 +3,33 @@ package config
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 // TestLookPath_InPath verifies that lookPath finds binaries already in PATH.
 func TestLookPath_InPath(t *testing.T) {
-	p, err := lookPath("ls")
+	dir := t.TempDir()
+	binary := "weclaw-test-bin"
+	content := []byte("#!/bin/sh\nexit 0\n")
+	if runtime.GOOS == "windows" {
+		binary += ".bat"
+		content = []byte("@echo off\r\nexit /b 0\r\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, binary), content, 0o755); err != nil {
+		t.Fatalf("write test binary: %v", err)
+	}
+	origPath := os.Getenv("PATH")
+	os.Setenv("PATH", dir+string(os.PathListSeparator)+origPath)
+	defer os.Setenv("PATH", origPath)
+
+	p, err := lookPath(binary)
 	if err != nil {
-		t.Fatalf("expected to find ls, got error: %v", err)
+		t.Fatalf("expected to find test binary, got error: %v", err)
 	}
 	if p == "" {
-		t.Fatal("expected non-empty path for ls")
+		t.Fatal("expected non-empty path for test binary")
 	}
 }
 

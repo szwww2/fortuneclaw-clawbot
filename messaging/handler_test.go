@@ -1,14 +1,62 @@
 package messaging
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/fastclaw-ai/weclaw/agent"
 )
 
+type keyedTestAgent struct {
+	apiKey         string
+	conversationID string
+}
+
+func (a *keyedTestAgent) Chat(ctx context.Context, conversationID string, message string) (string, error) {
+	a.conversationID = conversationID
+	a.apiKey = "default"
+	return "ok", nil
+}
+
+func (a *keyedTestAgent) ChatWithAPIKey(ctx context.Context, conversationID string, message string, apiKey string) (string, error) {
+	a.conversationID = conversationID
+	a.apiKey = apiKey
+	return "ok", nil
+}
+
+func (a *keyedTestAgent) ResetSession(ctx context.Context, conversationID string) (string, error) {
+	return "", nil
+}
+
+func (a *keyedTestAgent) Info() agent.AgentInfo {
+	return agent.AgentInfo{Name: "fortuneclaw", Type: "fortuneclaw"}
+}
+
+func (a *keyedTestAgent) SetCwd(cwd string) {}
+
 func newTestHandler() *Handler {
 	return &Handler{agents: make(map[string]agent.Agent)}
+}
+
+func TestCallAgentUsesBoundFortuneAPIKey(t *testing.T) {
+	h := newTestHandler()
+	ag := &keyedTestAgent{}
+	h.BindFortuneAPIKey("bot-1", "Bearer web-token")
+
+	reply, err := h.chatWithAgent(context.Background(), "bot-1", ag, "wechat-user", "hello")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reply != "ok" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+	if ag.apiKey != "Bearer web-token" {
+		t.Fatalf("expected bound token, got %q", ag.apiKey)
+	}
+	if ag.conversationID != "bot-1:wechat-user" {
+		t.Fatalf("expected bot-scoped conversation id, got %q", ag.conversationID)
+	}
 }
 
 func TestParseCommand_NoPrefix(t *testing.T) {

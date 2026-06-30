@@ -7,6 +7,8 @@ services:
     environment:
       WECLAW_API_ADDR: 0.0.0.0:18011
       WECLAW_DEFAULT_AGENT: fortuneclaw
+      FORTUNECLAW_INTERNAL_STREAM_URL: ${FORTUNECLAW_INTERNAL_STREAM_URL:-http://user:8081/api/clawbot/internal/chat/stream}
+      FORTUNECLAW_SERVICE_TOKEN: ${FORTUNECLAW_SERVICE_TOKEN:-}
       FORTUNECLAW_STREAM_URL: ${FORTUNECLAW_STREAM_URL:-http://gateway:8080/api/chat/stream}
       FORTUNECLAW_API_KEY: ${FORTUNECLAW_API_KEY:-}
       FORTUNECLAW_CHANNEL: clawbot

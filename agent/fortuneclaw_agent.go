@@ -16,12 +16,13 @@ import (
 
 // FortuneClawAgent calls FortuneClaw's /api/chat/stream SSE endpoint.
 type FortuneClawAgent struct {
-	endpoint   string
-	apiKey     string
-	headers    map[string]string
-	channel    string
-	locale     string
-	httpClient *http.Client
+	endpoint     string
+	apiKey       string
+	serviceToken string
+	headers      map[string]string
+	channel      string
+	locale       string
+	httpClient   *http.Client
 
 	mu       sync.Mutex
 	topicIDs map[string]string // conversationID -> FortuneClaw topic_id
@@ -29,11 +30,12 @@ type FortuneClawAgent struct {
 
 // FortuneClawAgentConfig holds configuration for the FortuneClaw adapter.
 type FortuneClawAgentConfig struct {
-	Endpoint string
-	APIKey   string
-	Headers  map[string]string
-	Channel  string
-	Locale   string
+	Endpoint     string
+	APIKey       string
+	ServiceToken string
+	Headers      map[string]string
+	Channel      string
+	Locale       string
 }
 
 // NewFortuneClawAgent creates an agent that adapts weclaw messages to FortuneClaw.
@@ -47,13 +49,14 @@ func NewFortuneClawAgent(cfg FortuneClawAgentConfig) *FortuneClawAgent {
 		locale = "zh-Hans"
 	}
 	return &FortuneClawAgent{
-		endpoint:   strings.TrimSpace(cfg.Endpoint),
-		apiKey:     strings.TrimSpace(cfg.APIKey),
-		headers:    cfg.Headers,
-		channel:    channel,
-		locale:     locale,
-		httpClient: &http.Client{Timeout: 180 * time.Second},
-		topicIDs:   make(map[string]string),
+		endpoint:     strings.TrimSpace(cfg.Endpoint),
+		apiKey:       strings.TrimSpace(cfg.APIKey),
+		serviceToken: strings.TrimSpace(cfg.ServiceToken),
+		headers:      cfg.Headers,
+		channel:      channel,
+		locale:       locale,
+		httpClient:   &http.Client{Timeout: 180 * time.Second},
+		topicIDs:     make(map[string]string),
 	}
 }
 
@@ -80,6 +83,16 @@ func (a *FortuneClawAgent) ResetSession(_ context.Context, conversationID string
 
 // Chat sends one text message to FortuneClaw and returns the aggregated reply.
 func (a *FortuneClawAgent) Chat(ctx context.Context, conversationID string, message string) (string, error) {
+	return a.chat(ctx, conversationID, message, a.apiKey)
+}
+
+// ChatWithAPIKey sends one text message with a request-scoped FortuneClaw token.
+// ClawBot bindings use this so each connected bot consumes the bound web user's quota.
+func (a *FortuneClawAgent) ChatWithAPIKey(ctx context.Context, conversationID string, message string, apiKey string) (string, error) {
+	return a.chat(ctx, conversationID, message, apiKey)
+}
+
+func (a *FortuneClawAgent) chat(ctx context.Context, conversationID string, message string, apiKey string) (string, error) {
 	if a.endpoint == "" {
 		return "", errors.New("fortuneclaw endpoint is empty")
 	}
@@ -90,9 +103,10 @@ func (a *FortuneClawAgent) Chat(ctx context.Context, conversationID string, mess
 
 	topicID := a.topicID(conversationID)
 	reqBody := fortuneClawChatRequest{
-		TopicID: topicID,
-		Message: message,
-		Channel: a.channel,
+		TopicID:    topicID,
+		Message:    message,
+		Channel:    a.channel,
+		ILinkBotID: a.ilinkBotID(conversationID),
 		Metadata: map[string]string{
 			"locale": a.locale,
 		},
@@ -108,8 +122,10 @@ func (a *FortuneClawAgent) Chat(ctx context.Context, conversationID string, mess
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	if a.apiKey != "" {
-		req.Header.Set("Authorization", bearerValue(a.apiKey))
+	if a.serviceToken != "" {
+		req.Header.Set("Authorization", bearerValue(a.serviceToken))
+	} else if apiKey != "" {
+		req.Header.Set("Authorization", bearerValue(apiKey))
 	}
 	for k, v := range a.headers {
 		req.Header.Set(k, v)
@@ -155,11 +171,23 @@ func (a *FortuneClawAgent) setTopicID(conversationID string, topicID string) {
 	a.mu.Unlock()
 }
 
+func (a *FortuneClawAgent) ilinkBotID(conversationID string) string {
+	if strings.TrimSpace(a.serviceToken) == "" {
+		return ""
+	}
+	before, _, ok := strings.Cut(strings.TrimSpace(conversationID), ":")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(before)
+}
+
 type fortuneClawChatRequest struct {
-	TopicID  string            `json:"topic_id,omitempty"`
-	Message  string            `json:"message"`
-	Channel  string            `json:"channel"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+	TopicID    string            `json:"topic_id,omitempty"`
+	Message    string            `json:"message"`
+	Channel    string            `json:"channel"`
+	ILinkBotID string            `json:"ilink_bot_id,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
 type fortuneClawStreamResult struct {

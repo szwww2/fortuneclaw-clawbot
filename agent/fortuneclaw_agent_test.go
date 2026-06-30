@@ -96,3 +96,67 @@ func TestReadFortuneClawSSEReturnsErrorEvent(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestFortuneClawAgentChatWithAPIKeyOverridesDefault(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer bound-token" {
+			t.Fatalf("expected bound token, got %q", got)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(strings.Join([]string{
+			"event: message",
+			`data: {"delta":"ok"}`,
+			"",
+		}, "\n")))
+	}))
+	defer server.Close()
+
+	ag := NewFortuneClawAgent(FortuneClawAgentConfig{
+		Endpoint: server.URL,
+		APIKey:   "default-token",
+	})
+
+	reply, err := ag.ChatWithAPIKey(context.Background(), "bot:user", "hello", "bound-token")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reply != "ok" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+}
+
+func TestFortuneClawAgentServiceTokenSendsILinkBotID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer service-token" {
+			t.Fatalf("expected service token, got %q", got)
+		}
+		var req fortuneClawChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.ILinkBotID != "bot-1" {
+			t.Fatalf("expected ilink bot id bot-1, got %q", req.ILinkBotID)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(strings.Join([]string{
+			"event: message",
+			`data: {"delta":"ok"}`,
+			"",
+		}, "\n")))
+	}))
+	defer server.Close()
+
+	ag := NewFortuneClawAgent(FortuneClawAgentConfig{
+		Endpoint:     server.URL,
+		APIKey:       "user-token-should-not-be-used",
+		ServiceToken: "service-token",
+	})
+
+	reply, err := ag.ChatWithAPIKey(context.Background(), "bot-1:wechat-user", "hello", "bound-token-should-not-be-used")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if reply != "ok" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+}

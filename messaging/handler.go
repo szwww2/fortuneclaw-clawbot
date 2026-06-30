@@ -31,17 +31,30 @@ type AgentMeta struct {
 
 // Handler processes incoming WeChat messages and dispatches replies.
 type Handler struct {
-	mu            sync.RWMutex
-	defaultName   string
-	agents        map[string]agent.Agent // name -> running agent
-	agentMetas    []AgentMeta            // all configured agents (for /status)
-	agentWorkDirs map[string]string      // agent name -> configured/runtime cwd
-	customAliases map[string]string      // custom alias -> agent name (from config)
-	factory       AgentFactory
-	saveDefault   SaveDefaultFunc
-	contextTokens sync.Map   // map[userID]contextToken
-	saveDir       string     // directory to save images/files to
-	seenMsgs      sync.Map   // map[int64]time.Time — dedup by message_id
+	mu              sync.RWMutex
+	defaultName     string
+	agents          map[string]agent.Agent // name -> running agent
+	agentMetas      []AgentMeta            // all configured agents (for /status)
+	agentWorkDirs   map[string]string      // agent name -> configured/runtime cwd
+	customAliases   map[string]string      // custom alias -> agent name (from config)
+	factory         AgentFactory
+	saveDefault     SaveDefaultFunc
+	contextTokens   sync.Map // map[userID]contextToken
+	saveDir         string   // directory to save images/files to
+	seenMsgs        sync.Map // map[int64]time.Time — dedup by message_id
+	fortuneBindings sync.Map // map[botID]fortuneBinding from web QR confirmation
+}
+
+const typingRefreshInterval = 10 * time.Second
+
+type fortuneAPIKeyAgent interface {
+	ChatWithAPIKey(ctx context.Context, conversationID string, message string, apiKey string) (string, error)
+}
+
+type fortuneBinding struct {
+	fortuneUserID string
+	apiKey        string
+	boundAt       time.Time
 }
 
 // NewHandler creates a new message handler.
@@ -102,6 +115,34 @@ func (h *Handler) SetDefaultAgent(name string, ag agent.Agent) {
 	h.defaultName = name
 	h.agents[name] = ag
 	log.Printf("[handler] default agent ready: %s (%s)", name, ag.Info())
+}
+
+// BindFortuneAccount associates a WeChat bot account with the web user's
+// FortuneClaw identity captured during QR confirmation. The token stays in
+// memory only; rebind after service restart or token expiry.
+func (h *Handler) BindFortuneAccount(botID string, fortuneUserID string, apiKey string) {
+	botID = strings.TrimSpace(botID)
+	fortuneUserID = strings.TrimSpace(fortuneUserID)
+	apiKey = strings.TrimSpace(apiKey)
+	if botID == "" || apiKey == "" {
+		return
+	}
+	h.fortuneBindings.Store(botID, fortuneBinding{
+		fortuneUserID: fortuneUserID,
+		apiKey:        apiKey,
+		boundAt:       time.Now(),
+	})
+	if fortuneUserID != "" {
+		log.Printf("[handler] bound FortuneClaw user %s token for bot %s", fortuneUserID, botID)
+	} else {
+		log.Printf("[handler] bound FortuneClaw token for bot %s", botID)
+	}
+}
+
+// BindFortuneAPIKey keeps the old helper for tests and local callers that only
+// have a token. Prefer BindFortuneAccount when the FortuneClaw user ID is known.
+func (h *Handler) BindFortuneAPIKey(botID string, apiKey string) {
+	h.BindFortuneAccount(botID, "", apiKey)
 }
 
 // getAgent returns a running agent by name, or starts it on demand via factory.
@@ -392,13 +433,6 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 		return
 	}
 
-	// Send typing indicator
-	go func() {
-		if typingErr := SendTypingState(ctx, client, msg.FromUserID, msg.ContextToken); typingErr != nil {
-			log.Printf("[handler] failed to send typing state: %v", typingErr)
-		}
-	}()
-
 	if len(knownNames) == 1 {
 		// Single agent
 		h.sendToNamedAgent(ctx, client, msg, knownNames[0], message, clientID)
@@ -410,11 +444,8 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 
 // sendToDefaultAgent sends the message to the default agent and replies.
 func (h *Handler) sendToDefaultAgent(ctx context.Context, client *ilink.Client, msg ilink.WeixinMessage, text, clientID string) {
-	go func() {
-		if typingErr := SendTypingState(ctx, client, msg.FromUserID, msg.ContextToken); typingErr != nil {
-			log.Printf("[handler] failed to send typing state: %v", typingErr)
-		}
-	}()
+	stopTyping := startTypingLoop(ctx, client, msg.FromUserID, msg.ContextToken)
+	defer stopTyping()
 
 	h.mu.RLock()
 	defaultName := h.defaultName
@@ -424,7 +455,7 @@ func (h *Handler) sendToDefaultAgent(ctx context.Context, client *ilink.Client, 
 	var reply string
 	if ag != nil {
 		var err error
-		reply, err = h.chatWithAgent(ctx, ag, msg.FromUserID, text)
+		reply, err = h.chatWithAgent(ctx, client.BotID(), ag, msg.FromUserID, text)
 		if err != nil {
 			reply = fmt.Sprintf("Error: %v", err)
 		}
@@ -446,11 +477,45 @@ func (h *Handler) sendToNamedAgent(ctx context.Context, client *ilink.Client, ms
 		return
 	}
 
-	reply, err := h.chatWithAgent(ctx, ag, msg.FromUserID, message)
+	stopTyping := startTypingLoop(ctx, client, msg.FromUserID, msg.ContextToken)
+	defer stopTyping()
+
+	reply, err := h.chatWithAgent(ctx, client.BotID(), ag, msg.FromUserID, message)
 	if err != nil {
 		reply = fmt.Sprintf("Error: %v", err)
 	}
 	h.sendReplyWithMedia(ctx, client, msg, name, reply, clientID)
+}
+
+func startTypingLoop(ctx context.Context, client *ilink.Client, userID, contextToken string) func() {
+	stop := make(chan struct{})
+	var once sync.Once
+
+	sendTyping := func() {
+		if typingErr := SendTypingState(ctx, client, userID, contextToken); typingErr != nil {
+			log.Printf("[handler] failed to send typing state: %v", typingErr)
+		}
+	}
+
+	go func() {
+		sendTyping()
+		ticker := time.NewTicker(typingRefreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				sendTyping()
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return func() {
+		once.Do(func() { close(stop) })
+	}
 }
 
 // broadcastToAgents sends the message to multiple agents in parallel.
@@ -470,7 +535,7 @@ func (h *Handler) broadcastToAgents(ctx context.Context, client *ilink.Client, m
 				ch <- result{name: n, reply: fmt.Sprintf("Error: %v", err)}
 				return
 			}
-			reply, err := h.chatWithAgent(ctx, ag, msg.FromUserID, message)
+			reply, err := h.chatWithAgent(ctx, client.BotID(), ag, msg.FromUserID, message)
 			if err != nil {
 				ch <- result{name: n, reply: fmt.Sprintf("Error: %v", err)}
 				return
@@ -538,12 +603,16 @@ func (h *Handler) allowedAttachmentRoots(agentName string) []string {
 }
 
 // chatWithAgent sends a message to an agent and returns the reply, with logging.
-func (h *Handler) chatWithAgent(ctx context.Context, ag agent.Agent, userID, message string) (string, error) {
+func (h *Handler) chatWithAgent(ctx context.Context, botID string, ag agent.Agent, userID, message string) (string, error) {
 	info := ag.Info()
 	log.Printf("[handler] dispatching to agent (%s) for %s", info, userID)
 
 	start := time.Now()
-	reply, err := ag.Chat(ctx, userID, message)
+	conversationID := userID
+	if strings.TrimSpace(botID) != "" {
+		conversationID = botID + ":" + userID
+	}
+	reply, err := h.callAgent(ctx, botID, ag, conversationID, message)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -553,6 +622,21 @@ func (h *Handler) chatWithAgent(ctx context.Context, ag agent.Agent, userID, mes
 
 	log.Printf("[handler] agent replied (%s, elapsed=%s): %q", info, elapsed, truncate(reply, 100))
 	return reply, nil
+}
+
+func (h *Handler) callAgent(ctx context.Context, botID string, ag agent.Agent, conversationID string, message string) (string, error) {
+	if keyed, ok := ag.(fortuneAPIKeyAgent); ok {
+		trimmedBotID := strings.TrimSpace(botID)
+		if value, exists := h.fortuneBindings.Load(trimmedBotID); exists {
+			if binding, ok := value.(fortuneBinding); ok && strings.TrimSpace(binding.apiKey) != "" {
+				return keyed.ChatWithAPIKey(ctx, conversationID, message, binding.apiKey)
+			}
+		}
+		if trimmedBotID != "" {
+			log.Printf("[handler] no FortuneClaw web token bound for bot %s; using agent default API key", trimmedBotID)
+		}
+	}
+	return ag.Chat(ctx, conversationID, message)
 }
 
 // switchDefault switches the default agent. Starts it on demand if needed.

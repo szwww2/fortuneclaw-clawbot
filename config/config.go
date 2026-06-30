@@ -28,6 +28,7 @@ type AgentConfig struct {
 	SystemPrompt string            `json:"system_prompt,omitempty"` // system prompt
 	Endpoint     string            `json:"endpoint,omitempty"`      // API endpoint (http type)
 	APIKey       string            `json:"api_key,omitempty"`       // API key (http/fortuneclaw type)
+	ServiceToken string            `json:"service_token,omitempty"` // internal FortuneClaw service token
 	Headers      map[string]string `json:"headers,omitempty"`       // extra HTTP headers (http/fortuneclaw type)
 	MaxHistory   int               `json:"max_history,omitempty"`   // max history (http type)
 	Channel      string            `json:"channel,omitempty"`       // FortuneClaw channel, defaults to clawbot
@@ -121,13 +122,16 @@ func loadEnv(cfg *Config) {
 	if v := os.Getenv("WECLAW_SAVE_DIR"); v != "" {
 		cfg.SaveDir = v
 	}
-	if endpoint := os.Getenv("FORTUNECLAW_STREAM_URL"); endpoint != "" {
+	if endpoint := firstNonEmpty(os.Getenv("FORTUNECLAW_INTERNAL_STREAM_URL"), os.Getenv("FORTUNECLAW_STREAM_URL")); endpoint != "" {
 		if cfg.Agents == nil {
 			cfg.Agents = make(map[string]AgentConfig)
 		}
 		agentCfg := cfg.Agents["fortuneclaw"]
 		agentCfg.Type = "fortuneclaw"
 		agentCfg.Endpoint = endpoint
+		if serviceToken := os.Getenv("FORTUNECLAW_SERVICE_TOKEN"); serviceToken != "" {
+			agentCfg.ServiceToken = serviceToken
+		}
 		if apiKey := os.Getenv("FORTUNECLAW_API_KEY"); apiKey != "" {
 			agentCfg.APIKey = apiKey
 		}
@@ -142,6 +146,15 @@ func loadEnv(cfg *Config) {
 			cfg.DefaultAgent = "fortuneclaw"
 		}
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // Save saves the configuration to disk.

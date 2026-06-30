@@ -26,11 +26,22 @@ spec:
               value: 0.0.0.0:18011
             - name: WECLAW_DEFAULT_AGENT
               value: fortuneclaw
+            - name: FORTUNECLAW_INTERNAL_STREAM_URL
+              valueFrom:
+                secretKeyRef:
+                  name: clawbot-config
+                  key: fortuneclaw_internal_stream_url
+            - name: FORTUNECLAW_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: clawbot-config
+                  key: fortuneclaw_service_token
             - name: FORTUNECLAW_STREAM_URL
               valueFrom:
                 secretKeyRef:
                   name: clawbot-config
                   key: fortuneclaw_stream_url
+                  optional: true
             - name: FORTUNECLAW_API_KEY
               valueFrom:
                 secretKeyRef:
